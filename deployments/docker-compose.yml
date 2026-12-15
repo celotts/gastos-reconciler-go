@@ -1,0 +1,47 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-gastos}
+      POSTGRES_USER: ${POSTGRES_USER:-gastos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gastos}
+    ports:
+      - "5434:5432"
+    volumes:
+      - gastos_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gastos} -d ${POSTGRES_DB:-gastos}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  api:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.api
+    environment:
+      PORT: "8081"
+      DATABASE_URL: ${DATABASE_URL:-postgres://gastos:gastos@postgres:5432/gastos?sslmode=disable}
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-cambiar-en-produccion-0123456789}
+      FILE_STORAGE_DIR: /data/files
+      SEED_DEMO: ${SEED_DEMO:-true}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:4b}
+      ACCESS_TTL_MINUTES: ${ACCESS_TTL_MINUTES:-60}
+      REFRESH_TTL_DAYS: ${REFRESH_TTL_DAYS:-30}
+    ports:
+      - "8081:8081"
+    volumes:
+      - gastos_files:/data/files
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/health || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  gastos_pgdata:
+  gastos_files:

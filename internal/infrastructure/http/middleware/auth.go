@@ -1,0 +1,53 @@
+package middleware
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"gastos-reconciler-go/internal/infrastructure/security"
+)
+
+type ctxKey string
+
+const claimsKey ctxKey = "claims"
+
+type Authenticator struct {
+	JWT security.JWTManager
+	// SessionActive reports whether the access token's session is still
+	// alive (not revoked by logout). Nil means signature-only.
+	SessionActive func(ctx context.Context, jti string) bool
+}
+
+func (a Authenticator) Handler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if token == "" || token == r.Header.Get("Authorization") {
+			unauthorized(w)
+			return
+		}
+		claims, err := a.JWT.Parse(token)
+		if err != nil {
+			unauthorized(w)
+			return
+		}
+		if a.SessionActive != nil && !a.SessionActive(r.Context(), claims.JTI) {
+			unauthorized(w)
+			return
+		}
+		ctx := context.WithValue(r.Context(), claimsKey, claims)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func unauthorized(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusUnauthorized)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": "tu sesión no es válida o expiró, inicia sesión de nuevo"})
+}
+
+func ClaimsFrom(ctx context.Context) *security.Claims {
+	c, _ := ctx.Value(claimsKey).(*security.Claims)
+	return c
+}
