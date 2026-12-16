@@ -45,9 +45,9 @@ func (o OllamaExtractor) Extract(ctx context.Context, fileName, mime string, dat
 	}
 	client := o.Client
 	if client == nil {
-		client = &http.Client{Timeout: 180 * time.Second}
+		client = &http.Client{Timeout: 300 * time.Second}
 	}
-	prompt := `Lee este comprobante mexicano y responde SOLO JSON con claves: issuer_rfc, issuer_name, folio, issued_at (YYYY-MM-DD), subtotal, tax, discount, total (montos como texto decimal, ej "116.00"), currency, description. El subtotal NO es el precio unitario: es la suma de los renglones antes de impuestos; si hay cantidad, multiplica cantidad por precio unitario. Si el ticket no imprime subtotal ni impuestos por separado, pon subtotal igual al total y tax en 0.00. Si un dato no se ve, déjalo vacío. No inventes datos.`
+	prompt := `Lee este comprobante mexicano y responde SOLO JSON con claves: issuer_rfc, issuer_name, folio, issued_at (YYYY-MM-DD), subtotal, tax, discount, total (montos como texto decimal, ej "116.00"), currency, description. El subtotal NO es el precio unitario: es la suma de los renglones antes de impuestos; si hay cantidad, multiplica cantidad por precio unitario. Si el ticket no imprime subtotal ni impuestos por separado, pon subtotal igual al total y tax en 0.00. OJO: en tickets de tienda el TOTAL impreso ya incluye el IVA y al final solo lo desglosa (ej. TOTAL 23.20 y abajo IVA 16% 3.20): en ese caso total es el impreso 23.20, tax es 3.20 y subtotal es total menos tax, 20.00. Nunca sumes el IVA desglosado al total impreso. Si el ticket desglosa varios impuestos (IVA e IEPS), tax es la SUMA de todos. El mensaje AHORRASTE es ahorro ya incluido en los precios: no lo pongas como discount, déjalo solo en la descripción. Si un dato no se ve, déjalo vacío. No inventes datos.`
 	body, _ := json.Marshal(map[string]any{
 		"model": o.Model, "stream": false, "format": "json", "think": false,
 		"keep_alive": "30m",
@@ -103,11 +103,24 @@ func (o OllamaExtractor) Extract(ctx context.Context, fileName, mime string, dat
 		return int64(c)
 	}
 	subtotal, tax, discount, total := parse(f.Subtotal), parse(f.Tax), parse(f.Discount), parse(f.Total)
+	if tax > 0 && discount == 0 && subtotal == total {
+		// IVA incluido desglosado al final: subtotal real = total - IVA.
+		subtotal = total - tax
+	}
 	if tax == 0 && discount > 0 && subtotal == total {
 		// Mensaje de ahorro del ticket: el descuento ya viene rebajado en
 		// el total impreso, no se resta otra vez. Se conserva como nota.
 		f.Description = strings.TrimSpace(f.Description + fmt.Sprintf(" (Ahorro ya incluido en el total: $%.2f)", float64(discount)/100))
 		discount = 0
+	}
+	if discount > 0 {
+		if diff := subtotal + tax - total; diff >= -100 && diff <= 100 {
+			// AHORRASTE ya incluido: subtotal + impuestos ya da el total
+			// impreso (con redondeo); el descuento no se resta otra vez.
+			f.Description = strings.TrimSpace(f.Description + fmt.Sprintf(" (Ahorro ya incluido en el total: $%.2f)", float64(discount)/100))
+			discount = 0
+			tax = total - subtotal
+		}
 	}
 	if diff := subtotal + tax - discount - total; tax > 0 && diff != 0 && diff >= -100 && diff <= 100 {
 		// Redondeo de impuestos en tickets de tienda (diferencia <= $1).

@@ -682,7 +682,7 @@ async function viewDocuments() {
         <p class="muted">Puedes subir varios a la vez: CFDI en XML, PDF o foto del ticket. El original se guarda intacto; si algo ya existe, se marcará como duplicado y lo verás en la lista.</p>
         <form id="form-upload"><div class="toolbar">
           <div class="field"><label for="upload-files">Archivos (XML, PDF, JPG, PNG, HEIC, HEIF, AVIF, WEBP, TIFF, BMP, GIF)</label>
-            <input id="upload-files" type="file" multiple accept=".xml,.pdf,.jpg,.jpeg,.png,.heic,.heif,.avif,.webp,.tif,.tiff,.bmp,.gif,application/pdf,text/xml,image/*" required></div>
+            <input id="upload-files" type="file" multiple required></div>
           <button class="btn btn--primary" type="submit" id="upload-btn">Subir al lote</button>
         </div><div id="upload-progress" hidden></div><p class="form-error" id="upload-error" role="alert" hidden></p>
         <p class="form-ok" id="upload-ok" role="status" hidden></p><div id="upload-summary"></div></form>
@@ -779,17 +779,20 @@ async function viewDocuments() {
         });
         docs.filter((d) => !ordered.includes(d)).forEach((d) => ordered.push(d));
         clearInterval(timer);
-        okEl.textContent = `Resumen de lectura en ${elapsed()} min: ${files.length} archivo(s) · ${counts.ok} leído(s) sin error · ${counts.review} incompleto(s) o por revisar · ${counts.dup} duplicado(s) · ${errors.length} con error y no guardado(s).`;
+        const dupErrors = errors.filter((e) => /ya se había subido|mismo contenido/i.test(e));
+        const realErrors = errors.filter((e) => !/ya se había subido|mismo contenido/i.test(e));
+        const totalLeido = docs.filter((d) => d.status !== "duplicado").reduce((sum, d) => sum + (Number(d.total_cents) || 0), 0);
+        okEl.textContent = `Resumen de lectura en ${elapsed()} min: ${files.length} archivo(s) · ${counts.ok} leído(s) sin error · ${counts.review} incompleto(s) o por revisar · ${counts.dup + dupErrors.length} duplicado(s) · ${realErrors.length} con error y no guardado(s) · Monto total leído (sin duplicados): ${money(totalLeido)}.`;
         okEl.hidden = false;
         $("#upload-summary").innerHTML = `<div class="table-wrap" style="margin-top:1rem"><table class="summary-table">
           <thead><tr><th scope="col">Archivo / emisor</th><th scope="col">Resultado</th><th scope="col">Qué falta o motivo</th><th scope="col" class="num">Total</th><th scope="col">Acción</th></tr></thead>
           <tbody>${ordered.map((d) => { const [label, cls] = classify(d); const falta = missing(d);
             return `<tr class="${d.status === "duplicado" ? "summary-duplicate" : ""}"><td data-label="Archivo">${d.status === "duplicado" ? "↳ " : ""}<strong>${esc(d.file_name || d.issuer_name || "Comprobante")}</strong>${d.issuer_name ? `<br><span class="muted small">${esc(d.issuer_name)}</span>` : ""}</td>
             <td data-label="Resultado"><span class="badge ${cls}">${label}</span></td>
-            <td data-label="Motivo">${esc(d.status === "duplicado" && byId.get(String(d.duplicate_of)) ? "Duplicado de " + (byId.get(String(d.duplicate_of)).file_name || "un comprobante anterior") + ". No cuenta en los totales." : d.review_reason || (falta.length ? "Falta: " + falta.join(", ") : "Datos completos"))}</td>
+            <td data-label="Motivo">${esc(d.status === "duplicado" && byId.get(String(d.duplicate_of)) ? "Duplicado de " + (byId.get(String(d.duplicate_of)).file_name || "un comprobante anterior") + ". No cuenta en los totales." : d.review_reason || (falta.length ? "Incompleto porque falta: " + falta.join(", ") + ". Captúralo en Ver y corregir." : "Datos completos"))}</td>
             <td data-label="Total" class="num"><strong>${money(d.total_cents)}</strong></td>
             <td data-label="Acción"><button class="btn btn--ghost btn--sm" type="button" data-summary-doc="${esc(d.id)}">Ver y corregir</button></td></tr>`; }).join("")}
-          ${errors.map((e) => `<tr><td data-label="Archivo"><strong>Archivo no guardado</strong></td><td data-label="Resultado"><span class="badge badge--bad">Error</span></td><td data-label="Motivo" colspan="3">${esc(e)}</td></tr>`).join("")}
+          ${errors.map((e) => { const dup = /ya se había subido|mismo contenido/i.test(e); return `<tr class="${dup ? "summary-duplicate" : ""}"><td data-label="Archivo"><strong>${dup ? "Archivo duplicado" : "Archivo no guardado"}</strong></td><td data-label="Resultado"><span class="badge ${dup ? "badge--warn" : "badge--bad"}">${dup ? "Duplicado" : "Error"}</span></td><td data-label="Motivo" colspan="3">${esc(e)}</td></tr>`; }).join("")}
           </tbody></table></div>
           <div class="actions" style="margin-top:1rem"><button class="btn btn--primary" type="button" id="upload-refresh">Ver lista actualizada del lote</button></div>`;
         $$("[data-summary-doc]").forEach((b) => b.addEventListener("click", () => showDocument(b.dataset.summaryDoc)));
@@ -974,11 +977,11 @@ async function viewTransactions() {
               `<option value="${s}" ${txnFilter.status === s ? "selected" : ""}>${STATUS[s][0]}</option>`).join("")}
           </select></div>
       </div></section>
-      ${canCapture() ? `<section class="card"><h2>Importar movimientos (CSV del banco)</h2>
+      ${canCapture() ? `<section class="card"><h2>Importar movimientos (CSV o PDF del banco)</h2>
         <p class="muted">Sube el CSV de tu banco para este lote. Te diremos cuántos entraron, cuántos eran duplicados y si hubo errores.</p>
         <form id="form-import"><div class="toolbar">
-          <div class="field"><label for="import-file">Archivo CSV</label>
-            <input id="import-file" type="file" accept=".csv,text/csv" required></div>
+          <div class="field"><label for="import-file">Archivo CSV o PDF</label>
+            <input id="import-file" type="file" required></div>
           <button class="btn btn--primary" type="submit" id="import-btn">Importar</button>
         </div><div id="import-progress" hidden></div><div id="import-result" role="status"></div></form>
         <details style="margin-top:1rem"><summary><strong>Captura manual</strong> de un movimiento</summary>

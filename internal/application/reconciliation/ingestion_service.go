@@ -9,7 +9,10 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -649,7 +652,13 @@ func (s IngestionService) ImportCSV(ctx context.Context, a Actor, batchID string
 	if err != nil {
 		return nil, err
 	}
-	txns, errs, err := ParseBankCSV(data)
+	var txns []rec.BankTransaction
+	var errs []string
+	if bytes.HasPrefix(data, []byte("%PDF")) {
+		txns, errs, err = ParseBankPDF(ctx, data)
+	} else {
+		txns, errs, err = ParseBankCSV(data)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -679,4 +688,101 @@ func (s IngestionService) ImportCSV(ctx context.Context, a Actor, batchID string
 	}
 	s.audit(ctx, a, "banco_importado", fmt.Sprintf("%s importó el estado de cuenta al lote %s: %d movimiento(s) nuevo(s), %d duplicado(s), %d error(es).", a.Name, batch.Folio, res.Imported, res.Duplicates, len(res.Errors)))
 	return res, nil
+}
+
+// ParseBankPDF extrae texto del PDF del banco (pdftotext) y reconoce
+// renglones con fecha y monto. El último monto del renglón suele ser saldo.
+func ParseBankPDF(ctx context.Context, data []byte) ([]rec.BankTransaction, []string, error) {
+	dir, err := os.MkdirTemp("", "bankpdf-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(dir)
+	in := filepath.Join(dir, "estado.pdf")
+	if err := os.WriteFile(in, data, 0o600); err != nil {
+		return nil, nil, err
+	}
+	out, err := exec.CommandContext(ctx, "pdftotext", "-layout", in, "-").Output()
+	if err != nil {
+		return nil, nil, shared.Validation("no se pudo leer el PDF del banco; prueba con el CSV o un PDF con texto")
+	}
+	dateRe := regexp.MustCompile(`(?i)(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}[-/ ](?:ENE|FEB|MAR|ABR|MAY|JUN|JUL|AGO|SEP|OCT|NOV|DIC)[-/ ]?\d{0,4})`)
+	amtRe := regexp.MustCompile(`-?\$?\s?\d{1,3}(?:,\d{3})*\.\d{2}-?`)
+	var txns []rec.BankTransaction
+	var errs []string
+	for i, line := range strings.Split(string(out), "\n") {
+		dm := dateRe.FindString(line)
+		if dm == "" {
+			continue
+		}
+		amts := amtRe.FindAllString(line, -1)
+		if len(amts) == 0 {
+			continue
+		}
+		date, err := ParseBankDate(normalizePDFDate(dm))
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("línea %d: fecha no reconocida", i+1))
+			continue
+		}
+		parseAmt := func(v string) int64 {
+			v = strings.TrimSpace(strings.ReplaceAll(v, "$", ""))
+			neg := strings.HasSuffix(v, "-")
+			v = strings.TrimSuffix(v, "-")
+			c, _ := shared.ParseDecimal(v)
+			if neg && c > 0 {
+				c = -c
+			}
+			return int64(c)
+		}
+		amount := parseAmt(amts[0])
+		var balance *int64
+		if len(amts) > 1 {
+			b := parseAmt(amts[len(amts)-1])
+			balance = &b
+			if len(amts) > 2 {
+				// cargo y abono en columnas: el no cero manda; si ambos, abono-cargo
+				amount = parseAmt(amts[1]) - parseAmt(amts[0])
+				if parseAmt(amts[0]) == 0 {
+					amount = parseAmt(amts[1])
+				}
+				if parseAmt(amts[1]) == 0 {
+					amount = -parseAmt(amts[0])
+				}
+			}
+		}
+		if strings.Contains(strings.ToUpper(line), "SALDO ANTERIOR") || strings.Contains(strings.ToUpper(line), "SALDO FINAL") || strings.Contains(strings.ToUpper(line), "SALDO INICIAL") {
+			continue
+		}
+		desc := strings.TrimSpace(amtRe.ReplaceAllString(dateRe.ReplaceAllString(line, ""), ""))
+		desc = strings.Join(strings.Fields(desc), " ")
+		if desc == "" {
+			desc = "Movimiento del estado de cuenta"
+		}
+		txns = append(txns, rec.BankTransaction{TxnDate: date, Description: desc, AmountCents: amount, BalanceCents: balance, Status: "sin_conciliar"})
+	}
+	if len(txns) == 0 {
+		return nil, errs, shared.Validation("no se reconocieron movimientos en el PDF; prueba con el CSV del banco")
+	}
+	return txns, errs, nil
+}
+
+func normalizePDFDate(s string) string {
+	months := map[string]string{"ENE": "01", "FEB": "02", "MAR": "03", "ABR": "04", "MAY": "05", "JUN": "06", "JUL": "07", "AGO": "08", "SEP": "09", "OCT": "10", "NOV": "11", "DIC": "12"}
+	up := strings.ToUpper(s)
+	for name, num := range months {
+		if strings.Contains(up, name) {
+			parts := regexp.MustCompile(`\d+`).FindAllString(up, -1)
+			if len(parts) >= 1 {
+				year := fmt.Sprintf("%d", time.Now().Year())
+				if len(parts) >= 2 {
+					year = parts[1]
+					if len(year) == 2 {
+						year = "20" + year
+					}
+				}
+				return fmt.Sprintf("%02s/%s/%s", parts[0], num, year)
+			}
+		}
+	}
+	return s
 }
