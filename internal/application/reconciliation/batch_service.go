@@ -29,6 +29,12 @@ func (s BatchService) audit(ctx context.Context, a Actor, action, summary string
 }
 
 func (s BatchService) Create(ctx context.Context, a Actor, fundingID string, year, month int, expected int64, parentID *string, complementary bool) (*rec.Batch, error) {
+	return s.CreateWithBalances(ctx, a, fundingID, year, month, expected, parentID, complementary, nil, nil)
+}
+
+// CreateWithBalances: saldo inicial del lote (si nil, el de la fuente) y
+// saldo final del estado de cuenta si se captura.
+func (s BatchService) CreateWithBalances(ctx context.Context, a Actor, fundingID string, year, month int, expected int64, parentID *string, complementary bool, opening *int64, statement *int64) (*rec.Batch, error) {
 	if month < 1 || month > 12 || year < 2000 || year > 2100 {
 		return nil, shared.Validation("el periodo del lote no es válido")
 	}
@@ -47,6 +53,7 @@ func (s BatchService) Create(ctx context.Context, a Actor, fundingID string, yea
 			Folio:             fmt.Sprintf("LOT-%04d-%02d-%03d", year, month, seq+attempt),
 			PeriodYear:        year, PeriodMonth: month, Status: "abierto",
 			ExpectedTotalCents: expected, ParentBatchID: parentID, IsComplementary: complementary,
+			OpeningBalanceCents: openingOr(opening, funding.OpeningBalanceCents), StatementBalanceCents: statement,
 			CreatedAt: time.Now(),
 		}
 		err = s.Repo.CreateBatch(ctx, b)
@@ -94,6 +101,9 @@ func (s BatchService) Close(ctx context.Context, a Actor, id, reason string, ove
 	} else if strings.TrimSpace(reason) != "" {
 		summary += " Motivo: " + strings.TrimSpace(reason)
 	}
+	if br, err := s.BankReconciliation(ctx, a, id); err == nil {
+		summary += " Conciliación bancaria formal: " + br.Explanation
+	}
 	s.audit(ctx, a, "lote_cerrado", summary)
 	return s.Repo.GetBatch(ctx, a.TenantID, id)
 }
@@ -122,4 +132,11 @@ func (s BatchService) Complementary(ctx context.Context, a Actor, id string) (*r
 		return nil, err
 	}
 	return s.Create(ctx, a, parent.FundingSourceID, parent.PeriodYear, parent.PeriodMonth, 0, &parent.ID, true)
+}
+
+func openingOr(v *int64, def int64) int64 {
+	if v != nil {
+		return *v
+	}
+	return def
 }

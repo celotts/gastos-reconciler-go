@@ -32,7 +32,7 @@ func (h AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	if !Decode(w, r, &req) {
 		return
 	}
-	u, t, tokens, err := h.Service.Login(r.Context(), req.Email, req.Password, req.Device)
+	u, t, tokens, err := h.Service.LoginMFA(r.Context(), req.Email, req.Password, req.Device, req.MFACode)
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -143,10 +143,7 @@ func (h AuthHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 
 // UpdateCompany personaliza nombre y RFC de la empresa (solo admin por ruta).
 func (h AuthHandler) UpdateCompany(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Name string `json:"name"`
-		RFC  string `json:"rfc"`
-	}
+	var req dto.CompanyRequest
 	if !Decode(w, r, &req) {
 		return
 	}
@@ -157,7 +154,19 @@ func (h AuthHandler) UpdateCompany(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := middleware.ActorFrom(r.Context())
-	t := &tenant.Tenant{ID: actor.TenantID, Name: req.Name, RFC: req.RFC}
+	current, _ := h.Tenants.GetByID(r.Context(), actor.TenantID)
+	limit := int64(500000)
+	if current != nil {
+		limit = current.ApprovalLimitCents
+	}
+	if req.ApprovalLimitCents != nil {
+		if *req.ApprovalLimitCents < 0 {
+			WriteJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "El límite de aprobación no puede ser negativo. Usa 0 si todo gasto exige aprobación."})
+			return
+		}
+		limit = *req.ApprovalLimitCents
+	}
+	t := &tenant.Tenant{ID: actor.TenantID, Name: req.Name, RFC: req.RFC, ApprovalLimitCents: limit}
 	if err := h.Tenants.Update(r.Context(), t); err != nil {
 		WriteError(w, err)
 		return

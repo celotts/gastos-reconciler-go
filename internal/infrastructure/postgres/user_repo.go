@@ -29,11 +29,11 @@ func mapErr(err error) error {
 
 type UserRepo struct{ Pool *pgxpool.Pool }
 
-const userCols = `id,tenant_id,name,email,password_hash,role,active,created_at`
+const userCols = `id,tenant_id,name,email,password_hash,role,active,COALESCE(failed_login_attempts,0),locked_until,COALESCE(mfa_enabled,false),COALESCE(mfa_secret_enc,''),COALESCE(mfa_recovery_hashes,''),created_at`
 
 func scanUser(row pgx.Row) (*auth.User, error) {
 	var u auth.User
-	err := row.Scan(&u.ID, &u.TenantID, &u.Name, &u.Email, &u.PasswordHash, &u.Role, &u.Active, &u.CreatedAt)
+	err := row.Scan(&u.ID, &u.TenantID, &u.Name, &u.Email, &u.PasswordHash, &u.Role, &u.Active, &u.FailedLogins, &u.LockedUntil, &u.MFAEnabled, &u.MFASecretEnc, &u.MFARecoveryHashes, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, shared.ErrNotFound
 	}
@@ -65,4 +65,26 @@ func (r UserRepo) ListUsers(ctx context.Context, tenantID string) ([]auth.User, 
 		out = append(out, *u)
 	}
 	return out, rows.Err()
+}
+
+func (r UserRepo) RecordFailedLogin(ctx context.Context, userID string, maxFailed int, lockoutMinutes int) error {
+	if maxFailed <= 0 {
+		maxFailed = 5
+	}
+	if lockoutMinutes <= 0 {
+		lockoutMinutes = 15
+	}
+	_, err := r.Pool.Exec(ctx, `UPDATE users SET failed_login_attempts=COALESCE(failed_login_attempts,0)+1,
+		locked_until=CASE WHEN COALESCE(failed_login_attempts,0)+1 >= $2 THEN now() + ($3 || ' minutes')::interval ELSE locked_until END
+		WHERE id=$1`, userID, maxFailed, lockoutMinutes)
+	return err
+}
+func (r UserRepo) ResetFailedLogins(ctx context.Context, userID string) error {
+	_, err := r.Pool.Exec(ctx, `UPDATE users SET failed_login_attempts=0, locked_until=NULL WHERE id=$1`, userID)
+	return err
+}
+
+func (r UserRepo) UpdateMFA(ctx context.Context, userID, secretEnc string, enabled bool, recoveryHashes string) error {
+	_, err := r.Pool.Exec(ctx, `UPDATE users SET mfa_secret_enc=$2,mfa_enabled=$3,mfa_recovery_hashes=$4 WHERE id=$1`, userID, secretEnc, enabled, recoveryHashes)
+	return err
 }

@@ -39,6 +39,13 @@ func main() {
 	}
 	srv := app.Server()
 	go func() {
+		if cfg.TLSCertFile != "" && cfg.TLSKeyFile != "" {
+			log.Printf("gastos-reconciler-go escuchando en https://localhost:%s", cfg.Port)
+			if err := srv.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatalf("servidor TLS: %v", err)
+			}
+			return
+		}
 		log.Printf("gastos-reconciler-go escuchando en http://localhost:%s", cfg.Port)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("servidor: %v", err)

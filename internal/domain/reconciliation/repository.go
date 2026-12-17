@@ -4,6 +4,8 @@ import "context"
 
 type Dashboard struct {
 	PorConciliar         int              `json:"por_conciliar"`
+	AprobacionPendiente  int              `json:"aprobacion_pendiente"`
+	FaltaComplemento     int              `json:"falta_complemento"`
 	Conciliados          int              `json:"conciliados"`
 	PorcentajeConciliado float64          `json:"porcentaje_conciliado"`
 	DiferenciasCents     int64            `json:"diferencias_cents"`
@@ -15,9 +17,14 @@ type Dashboard struct {
 	TotalBanco           int64            `json:"total_banco_cents"`
 }
 type FundingBalance struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	BalanceCents int64  `json:"balance_cents"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	Type              string `json:"type"`
+	BalanceCents      int64  `json:"balance_cents"`
+	FixedFundCents    int64  `json:"fixed_fund_cents"`
+	ComprobadoCents   int64  `json:"comprobado_cents"`
+	PorComprobarCents int64  `json:"por_comprobar_cents"`
+	PorReponerCents   int64  `json:"por_reponer_cents"`
 }
 
 type Repository interface {

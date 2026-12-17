@@ -31,6 +31,11 @@ func docFrom(req dto.DocumentRequest) *rec.Document {
 		ReceiverRFC: req.ReceiverRFC, Folio: req.Folio, UUID: req.UUID, IssuedAt: req.IssuedAt,
 		SubtotalCents: req.SubtotalCents, TaxCents: req.TaxCents, DiscountCents: req.DiscountCents,
 		TotalCents: req.TotalCents, Currency: req.Currency, Category: req.Category, Description: req.Description,
+		PaymentForm: req.PaymentForm, PaymentMethod: req.PaymentMethod, CFDIUse: req.CFDIUse, CFDIStatus: req.CFDIStatus,
+		HasPaymentComplement: req.HasPaymentComplement, RetentionISRCents: req.RetentionISRCents, RetentionIVACents: req.RetentionIVACents,
+		AccountingAccount: req.AccountingAccount, CostCenter: req.CostCenter, Deductible: req.Deductible,
+		DeductibleReason: req.DeductibleReason, CreditableIVACents: req.CreditableIVACents,
+		NonCreditableIVACents: req.NonCreditableIVACents, ResponsibleName: req.ResponsibleName,
 	}
 }
 
@@ -236,4 +241,27 @@ func (h DocumentHandler) Preview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", fmt.Sprint(len(data)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+// Approval: contador/admin aprueba o rechaza (nadie aprueba lo suyo).
+func (h DocumentHandler) Approval(w http.ResponseWriter, r *http.Request) {
+	var req dto.ApprovalRequest
+	if !Decode(w, r, &req) {
+		return
+	}
+	d, err := h.Service.ApproveDocument(r.Context(), middleware.ActorFrom(r.Context()), r.PathValue("id"), req.Decision, req.Reason)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, d)
+}
+
+func (h DocumentHandler) VerifySAT(w http.ResponseWriter, r *http.Request) {
+	d, err := h.Service.VerifySAT(r.Context(), middleware.ActorFrom(r.Context()), r.PathValue("id"))
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, d)
 }

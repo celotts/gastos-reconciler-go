@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"strings"
 
@@ -12,6 +13,17 @@ import (
 type ctxKey string
 
 const claimsKey ctxKey = "claims"
+const ipKey ctxKey = "ip"
+
+func IPFrom(ctx context.Context) string                     { v, _ := ctx.Value(ipKey).(string); return v }
+func WithIP(ctx context.Context, ip string) context.Context { return context.WithValue(ctx, ipKey, ip) }
+func ClientIP(r *http.Request) string {
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return ip
+}
 
 type Authenticator struct {
 	JWT security.JWTManager

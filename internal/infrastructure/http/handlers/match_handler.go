@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	apprec "gastos-reconciler-go/internal/application/reconciliation"
 	"gastos-reconciler-go/internal/domain/audit"
@@ -95,7 +96,14 @@ func (h MatchHandler) ExportFile(w http.ResponseWriter, r *http.Request) {
 	if typ == "" {
 		typ = "reconciliation"
 	}
-	name, rows, err := h.Export.Rows(r.Context(), middleware.TenantID(r.Context()), q.Get("batch_id"), typ)
+	var name string
+	var rows [][]string
+	var err error
+	if strings.HasPrefix(typ, "poliza-") {
+		name, rows, err = h.Export.PolizaRows(r.Context(), middleware.TenantID(r.Context()), q.Get("batch_id"), typ, q.Get("bank_account"), q.Get("iva_account"))
+	} else {
+		name, rows, err = h.Export.Rows(r.Context(), middleware.TenantID(r.Context()), q.Get("batch_id"), typ)
+	}
 	if err != nil {
 		WriteError(w, err)
 		return

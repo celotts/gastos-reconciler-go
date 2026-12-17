@@ -14,4 +14,8 @@ type Repository interface {
 	RevokeSession(ctx context.Context, tenantID, userID, id string) error
 	RevokeByJTI(ctx context.Context, jti string) error
 	ListSessions(ctx context.Context, tenantID, userID string) ([]Session, error)
+	TouchSession(ctx context.Context, id string) error
+	RecordFailedLogin(ctx context.Context, userID string, maxFailed int, lockoutMinutes int) error
+	ResetFailedLogins(ctx context.Context, userID string) error
+	UpdateMFA(ctx context.Context, userID, secretEnc string, enabled bool, recoveryHashes string) error
 }

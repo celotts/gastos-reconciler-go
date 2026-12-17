@@ -23,7 +23,7 @@ func (s ExportService) Rows(ctx context.Context, tenantID, batchID, typ string) 
 		if err != nil {
 			return "", nil, err
 		}
-		rows := [][]string{{"Lote", "Comprobante", "Emisor", "Folio", "UUID", "Fecha comprobante", "Total comprobante", "Movimiento banco", "Fecha banco", "Monto banco", "Tipo", "Puntaje", "Explicación"}}
+		rows := [][]string{{"Lote", "Comprobante", "Emisor", "Folio", "UUID", "Fecha comprobante", "Total comprobante", "Movimiento banco", "Fecha banco", "Monto banco", "Tipo", "Puntaje", "Explicación", "Cuenta contable", "Centro de costo", "Categoría", "Deducible", "IVA acreditable", "IVA no acreditable", "Retención ISR", "Retención IVA", "Método pago", "Estado CFDI", "Falta complemento", "Responsable", "Aprobación"}}
 		batches := map[string]string{}
 		for _, m := range matches {
 			doc, _ := s.Repo.GetDocument(ctx, tenantID, m.DocumentID)
@@ -35,12 +35,24 @@ func (s ExportService) Rows(ctx context.Context, tenantID, batchID, typ string) 
 				}
 				batches[m.BatchID] = folio
 			}
-			row := []string{folio, m.DocumentID, "", "", "", "", shared.Cents(m.DocumentTotalCents).String(), m.BankDescription, "", "", m.Kind, fmt.Sprint(m.Score), m.Explanation}
+			row := []string{folio, m.DocumentID, "", "", "", "", shared.Cents(m.DocumentTotalCents).String(), m.BankDescription, "", "", m.Kind, fmt.Sprint(m.Score), m.Explanation, "", "", "", "", "", "", "", "", "", "", "", "", ""}
 			if doc != nil {
 				row[2], row[3], row[4] = doc.IssuerName, doc.Folio, doc.UUID
 				if doc.IssuedAt != nil {
 					row[5] = *doc.IssuedAt
 				}
+				ded := "no"
+				if doc.Deductible != nil && *doc.Deductible {
+					ded = "sí"
+				}
+				falta := "no"
+				if doc.MissingComplement {
+					falta = "sí"
+				}
+				row[13], row[14], row[15], row[16] = doc.AccountingAccount, doc.CostCenter, doc.Category, ded
+				row[17], row[18] = shared.Cents(doc.CreditableIVACents).String(), shared.Cents(doc.NonCreditableIVACents).String()
+				row[19], row[20] = shared.Cents(doc.RetentionISRCents).String(), shared.Cents(doc.RetentionIVACents).String()
+				row[21], row[22], row[23], row[24], row[25] = doc.PaymentMethod, doc.CFDIStatus, falta, doc.ResponsibleName, doc.ApprovalStatus
 			}
 			if txn != nil {
 				row[8] = txn.TxnDate
@@ -89,8 +101,37 @@ func (s ExportService) Rows(ctx context.Context, tenantID, batchID, typ string) 
 				shared.Cents(b.DifferenceCents).String()})
 		}
 		return "diferencias", rows, nil
+	case "accounting":
+		docs, err := s.Repo.ListDocuments(ctx, tenantID, batchID, "", "")
+		if err != nil {
+			return "", nil, err
+		}
+		rows := [][]string{{"Fecha", "Emisor", "RFC emisor", "RFC receptor", "Folio", "UUID", "Subtotal", "IVA", "Descuento", "Retención ISR", "Retención IVA", "Total", "Cuenta contable", "Centro de costo", "Categoría", "Deducible", "Motivo deducible", "IVA acreditable", "IVA no acreditable", "Forma pago", "Método pago", "Uso CFDI", "Estado CFDI", "Falta complemento", "Responsable", "Aprobación", "Aprobador", "Estado"}}
+		for _, d := range docs {
+			if d.Status == "duplicado" {
+				continue
+			}
+			fecha := ""
+			if d.IssuedAt != nil {
+				fecha = *d.IssuedAt
+			}
+			ded, falta := "no", "no"
+			if d.Deductible != nil && *d.Deductible {
+				ded = "sí"
+			}
+			if d.MissingComplement {
+				falta = "sí"
+			}
+			rows = append(rows, []string{fecha, d.IssuerName, d.IssuerRFC, d.ReceiverRFC, d.Folio, d.UUID,
+				shared.Cents(d.SubtotalCents).String(), shared.Cents(d.TaxCents).String(), shared.Cents(d.DiscountCents).String(),
+				shared.Cents(d.RetentionISRCents).String(), shared.Cents(d.RetentionIVACents).String(), shared.Cents(d.TotalCents).String(),
+				d.AccountingAccount, d.CostCenter, d.Category, ded, d.DeductibleReason,
+				shared.Cents(d.CreditableIVACents).String(), shared.Cents(d.NonCreditableIVACents).String(),
+				d.PaymentForm, d.PaymentMethod, d.CFDIUse, d.CFDIStatus, falta, d.ResponsibleName, d.ApprovalStatus, d.ApproverName, d.Status})
+		}
+		return "clasificacion-contable", rows, nil
 	default:
-		return "", nil, shared.Validation("el tipo de exportación debe ser reconciliation, pending o differences")
+		return "", nil, shared.Validation("el tipo de exportación debe ser reconciliation, pending, differences o accounting")
 	}
 }
 
@@ -153,3 +194,71 @@ func RenderXLSX(sheet string, rows [][]string) ([]byte, error) {
 }
 
 var _ = rec.Batch{}
+
+// PolizaRows: type poliza-contpaqi|poliza-aspel. Si falta cuenta, devuelve reporte de faltantes.
+func (s ExportService) PolizaRows(ctx context.Context, tenantID, batchID, typ, bankAccount, ivaAccount string) (string, [][]string, error) {
+	docs, err := s.Repo.ListDocuments(ctx, tenantID, batchID, "", "")
+	if err != nil {
+		return "", nil, err
+	}
+	if bankAccount == "" {
+		bankAccount = "102-01-000"
+	}
+	if ivaAccount == "" {
+		ivaAccount = "118-01-000"
+	}
+	var missing [][]string
+	missing = append(missing, []string{"Faltante", "Comprobante", "Emisor", "UUID", "Total", "Qué falta"})
+	type entry struct {
+		account, ref, concept, cost string
+		cargo, abono                int64
+	}
+	var entries []entry
+	var totalCargo, totalAbono int64
+	for _, d := range docs {
+		if d.Status == "duplicado" || d.ApprovalStatus == "rechazado" {
+			continue
+		}
+		if d.AccountingAccount == "" {
+			missing = append(missing, []string{"Sin cuenta contable", d.FileName, d.IssuerName, d.UUID, shared.Cents(d.TotalCents).String(), "Captura la cuenta contable en el detalle"})
+			continue
+		}
+		expense := d.SubtotalCents - d.DiscountCents + d.NonCreditableIVACents
+		concept := d.IssuerName + " " + d.Folio
+		ref := d.UUID
+		if ref == "" {
+			ref = d.Folio
+		}
+		entries = append(entries, entry{d.AccountingAccount, ref, concept, d.CostCenter, expense, 0})
+		if d.CreditableIVACents > 0 {
+			entries = append(entries, entry{ivaAccount, ref, "IVA acreditable " + concept, d.CostCenter, d.CreditableIVACents, 0})
+		}
+		ret := d.RetentionISRCents + d.RetentionIVACents
+		entries = append(entries, entry{bankAccount, ref, "Pago " + concept, d.CostCenter, 0, d.TotalCents - ret})
+		if ret > 0 {
+			entries = append(entries, entry{"213-01-000", ref, "Retenciones por enterar " + concept, d.CostCenter, 0, ret})
+		}
+	}
+	if len(missing) > 1 {
+		return "poliza-faltantes", missing, nil
+	}
+	for _, e := range entries {
+		totalCargo += e.cargo
+		totalAbono += e.abono
+	}
+	if totalCargo != totalAbono {
+		return "", nil, shared.Validation(fmt.Sprintf("la póliza no cuadra: cargos %s contra abonos %s; revisa clasificación e IVA", shared.Cents(totalCargo), shared.Cents(totalAbono)))
+	}
+	if typ == "poliza-aspel" {
+		rows := [][]string{{"Tipo", "Fecha", "Cuenta", "Referencia", "Concepto", "Centro de costo", "Cargo", "Abono"}}
+		for _, e := range entries {
+			rows = append(rows, []string{"E", "", e.account, e.ref, e.concept, e.cost, shared.Cents(e.cargo).String(), shared.Cents(e.abono).String()})
+		}
+		return "poliza-aspel", rows, nil
+	}
+	rows := [][]string{{"P", "1", "1", "15", "1", "0", "Póliza de egresos Gastos Reconciler", "0", "0", "0"}}
+	for _, e := range entries {
+		rows = append(rows, []string{"M", e.account, e.ref, e.concept, "0", shared.Cents(e.cargo).String(), shared.Cents(e.abono).String(), "0", "0", e.cost})
+	}
+	return "poliza-contpaqi", rows, nil
+}

@@ -205,8 +205,34 @@ func TestIntegration(t *testing.T) {
 	if str(cfdiDoc, "status") != "validado" || num(cfdiDoc, "total_cents") != 116000 || str(cfdiDoc, "uuid") == "" {
 		t.Fatalf("cfdi parse %v", cfdiDoc)
 	}
-	if code, _, _ := c.upload("/api/documents/upload", operador, batchID, "files", "factura.xml", []byte(cfdiXML)); code != 409 {
-		t.Fatalf("duplicado hash debe ser 409, fue %d", code)
+	// Duplicado por hash: 207 con resumen por archivo (duplicado, no error genérico)
+	if code, dupUp, _ := c.upload("/api/documents/upload", operador, batchID, "files", "factura.xml", []byte(cfdiXML)); code != 207 || len(dupUp["errors"].([]any)) != 1 {
+		t.Fatalf("duplicado hash debe ser 207 con 1 error en resumen, fue %d %v", code, dupUp)
+	}
+	// Fase 1: CFDI deducible, IVA acreditable, estado desconocido sin SAT
+	if cfdiDoc["deductible"] != true || num(cfdiDoc, "creditable_iva_cents") != 16000 || str(cfdiDoc, "cfdi_status") != "desconocido" {
+		t.Fatalf("fase1 cfdi %v", cfdiDoc)
+	}
+	// Fase 1: gasto arriba del límite queda pendiente y contador lo aprueba
+	code, bigDoc, _ := c.do("POST", "/api/documents/manual", operador, map[string]any{
+		"batch_id": batchID, "kind": "ticket", "issuer_name": "Equipo", "folio": "BIG1", "issued_at": "2026-01-20",
+		"subtotal_cents": 600000, "tax_cents": 0, "total_cents": 600000, "responsible_name": "Operador",
+		"accounting_account": "603-01", "cost_center": "Operaciones",
+	})
+	if code != 201 || str(bigDoc, "approval_status") != "pendiente" || bigDoc["deductible"] != false {
+		t.Fatalf("fase1 aprobación pendiente %d %v", code, bigDoc)
+	}
+	if code, _, _ := c.do("POST", "/api/documents/"+str(bigDoc, "id")+"/approval", operador, map[string]any{"decision": "aprobado"}); code != 403 {
+		t.Fatalf("operador aprobar debe ser 403, fue %d", code)
+	}
+	code, approved, _ := c.do("POST", "/api/documents/"+str(bigDoc, "id")+"/approval", contador, map[string]any{"decision": "aprobado", "reason": "Revisado"})
+	if code != 200 || str(approved, "approval_status") != "aprobado" || str(approved, "approver_name") == "" {
+		t.Fatalf("fase1 aprobación %d %v", code, approved)
+	}
+	// Fase 1: conciliación bancaria formal responde y cuadra saldos
+	code, br, _ := c.do("GET", "/api/batches/"+batchID+"/bank-reconciliation", contador, nil)
+	if code != 200 || num(br, "opening_balance_cents") != 1000000 || str(br, "explanation") == "" {
+		t.Fatalf("fase1 bank-rec %d %v", code, br)
 	}
 	// duplicado por contenido (manual con mismo emisor/uuid/total/fecha)
 	code, dupDoc, _ := c.do("POST", "/api/documents/manual", operador, map[string]any{

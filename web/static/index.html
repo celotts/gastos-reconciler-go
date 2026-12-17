@@ -31,6 +31,7 @@
         <label for="login-password">Contraseña</label>
         <input id="login-password" name="password" type="password" autocomplete="current-password" required placeholder="Tu contraseña">
       </div>
+      <div class="field"><label for="login-mfa">Código MFA (solo si lo activaste)</label><input id="login-mfa" name="mfa_code" inputmode="numeric" autocomplete="one-time-code" placeholder="6 dígitos"></div>
       <p class="form-error" id="login-error" role="alert" hidden></p>
       <button class="btn btn--primary btn--block" type="submit" id="login-submit">Entrar</button>
       <div class="demo-box">

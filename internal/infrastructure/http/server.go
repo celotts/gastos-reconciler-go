@@ -23,6 +23,7 @@ import (
 	"gastos-reconciler-go/internal/infrastructure/http/handlers"
 	"gastos-reconciler-go/internal/infrastructure/http/middleware"
 	"gastos-reconciler-go/internal/infrastructure/postgres"
+	"gastos-reconciler-go/internal/infrastructure/sat"
 	"gastos-reconciler-go/internal/infrastructure/security"
 	"gastos-reconciler-go/internal/infrastructure/storage"
 	"gastos-reconciler-go/web"
@@ -57,14 +58,18 @@ func NewApp(cfg configs.Config, pool *pgxpool.Pool) *App {
 	auditFn := app.auditLog
 	app.authSvc = appauth.Service{
 		Tenants: tenants, Users: users, Hasher: security.PasswordHasher{},
-		JWT: jwt, RefreshTTL: cfg.RefreshTTL, Audit: auditFn,
+		JWT: jwt, RefreshTTL: cfg.RefreshTTL, IdleTimeout: cfg.IdleTimeout, AbsoluteTTL: cfg.AbsoluteTTL, MaxFailedLogin: cfg.MaxFailedLogin, Lockout: cfg.Lockout, Audit: auditFn, MFARequiredRoles: cfg.MFARequiredRoles, MFASecretKey: cfg.JWTSecret,
 	}
 	var extractor ports.DocumentExtractor = ai.MockExtractor{}
 	if cfg.OllamaURL != "" {
 		extractor = ai.OllamaExtractor{URL: cfg.OllamaURL, Model: cfg.OllamaModel, Fallback: ai.MockExtractor{}}
 	}
 	app.batchSvc = apprec.BatchService{Repo: repo, Audit: auditFn}
-	app.ingest = apprec.IngestionService{Repo: repo, Storage: store, Extractor: extractor, Audit: auditFn}
+	satClient := sat.Client{URL: cfg.SATURL}
+	app.ingest = apprec.IngestionService{Repo: repo, Tenants: tenants, Storage: store, Extractor: extractor, Audit: auditFn, SATEnabled: cfg.SATEnabled, SATVerify: func(ctx context.Context, uuid, issuer, receiver string, total int64) (string, string, error) {
+		r, e := satClient.Verify(ctx, uuid, issuer, receiver, total)
+		return r.Status, r.Message, e
+	}}
 	app.matching = apprec.MatchingService{Repo: repo, Audit: auditFn}
 	app.Handler = app.routes(jwt, store, auditFn)
 	return app
@@ -79,7 +84,7 @@ type combinedUserRepo struct {
 func (a *App) auditLog(ctx context.Context, tenantID, actorID, actorName, action, summary string) {
 	err := a.audit.Create(ctx, &audit.Log{
 		ID: security.NewID(), TenantID: tenantID, ActorID: actorID,
-		ActorName: actorName, Action: action, Summary: summary,
+		ActorName: actorName, Action: action, Summary: summary, IPAddress: middleware.IPFrom(ctx),
 	})
 	if err != nil {
 		log.Printf("auditoría: %v", err)
@@ -99,11 +104,26 @@ func (a *App) routes(jwt security.JWTManager, store storage.LocalStorage, auditF
 		Service: a.matching, Export: apprec.ExportService{Repo: a.repo},
 		Audit: a.audit, AuditFn: auditFn,
 	}
+	actH := handlers.ActivationHandler{Config: a.Config, Auth: authH}
 	healthH := handlers.HealthHandler{Ping: func(ctx context.Context) error { return a.Pool.Ping(ctx) }}
 
 	auth := middleware.Authenticator{JWT: jwt, SessionActive: func(ctx context.Context, jti string) bool {
 		sess, err := a.users.GetSessionByJTI(ctx, jti)
-		return err == nil && sess.RevokedAt == nil && time.Now().Before(sess.ExpiresAt)
+		if err != nil || sess.RevokedAt != nil || !time.Now().Before(sess.ExpiresAt) {
+			return false
+		}
+		idle := a.Config.IdleTimeout
+		if idle <= 0 {
+			idle = 15 * time.Minute
+		}
+		if time.Since(sess.LastUsedAt) > idle {
+			_ = a.users.RevokeSession(ctx, sess.TenantID, sess.UserID, sess.ID)
+			return false
+		}
+		if time.Since(sess.LastUsedAt) > time.Minute {
+			_ = a.users.TouchSession(ctx, sess.ID)
+		}
+		return true
 	}}
 	protect := func(roles []string, h http.HandlerFunc) http.Handler {
 		var handler http.Handler = h
@@ -125,7 +145,14 @@ func (a *App) routes(jwt security.JWTManager, store storage.LocalStorage, auditF
 	mux.Handle("GET /api/auth/sessions", protect(all, authH.Sessions))
 	mux.Handle("DELETE /api/auth/sessions/{id}", protect(all, authH.DeleteSession))
 	mux.Handle("GET /api/me", protect(all, authH.Me))
+	mux.Handle("GET /api/session-policy", protect(all, func(w http.ResponseWriter, r *http.Request) {
+		handlers.WriteJSON(w, http.StatusOK, map[string]int{"idle_minutes": int(a.Config.IdleTimeout.Minutes()), "warn_before_minutes": 1})
+	}))
 	mux.Handle("PUT /api/company", protect(admin, authH.UpdateCompany))
+	mux.Handle("GET /api/admin/activation", protect(admin, actH.Status))
+	mux.Handle("POST /api/auth/mfa/enroll", protect(all, actH.MFAEnroll))
+	mux.Handle("POST /api/auth/mfa/confirm", protect(all, actH.MFAConfirm))
+	mux.Handle("POST /api/auth/mfa/disable", protect(all, actH.MFADisable))
 	mux.Handle("GET /api/dashboard", protect(all, fundingH.Dashboard))
 
 	mux.Handle("GET /api/funding-sources", protect(all, fundingH.List))
@@ -138,6 +165,7 @@ func (a *App) routes(jwt security.JWTManager, store storage.LocalStorage, auditF
 	mux.Handle("POST /api/batches/{id}/close", protect(contador, batchH.Close))
 	mux.Handle("POST /api/batches/{id}/reopen", protect(contador, batchH.Reopen))
 	mux.Handle("POST /api/batches/{id}/complementary", protect(contador, batchH.Complementary))
+	mux.Handle("GET /api/batches/{id}/bank-reconciliation", protect(all, batchH.BankReconciliation))
 
 	mux.Handle("GET /api/documents", protect(all, docH.List))
 	mux.Handle("POST /api/documents/manual", protect(all, docH.Manual))
@@ -145,6 +173,8 @@ func (a *App) routes(jwt security.JWTManager, store storage.LocalStorage, auditF
 	mux.Handle("GET /api/documents/{id}", protect(all, docH.Get))
 	mux.Handle("PUT /api/documents/{id}", protect(all, docH.Update))
 	mux.Handle("POST /api/documents/{id}/reprocess", protect(all, docH.Reprocess))
+	mux.Handle("POST /api/documents/{id}/approval", protect(contador, docH.Approval))
+	mux.Handle("POST /api/documents/{id}/verify-sat", protect(contador, docH.VerifySAT))
 	mux.Handle("GET /api/documents/{id}/original", protect(all, docH.Original))
 	mux.Handle("GET /api/documents/{id}/preview", protect(all, docH.Preview))
 
@@ -186,7 +216,14 @@ func (a *App) routes(jwt security.JWTManager, store storage.LocalStorage, auditF
 	}))
 
 	general := middleware.NewRateLimiter(1200, time.Minute)
-	return middleware.SecurityHeaders(general.Handler(mux))
+	withIP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.Config.ForceHTTPS && r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https" && r.URL.Path != "/health" {
+			http.Redirect(w, r, "https://"+r.Host+r.URL.RequestURI(), http.StatusPermanentRedirect)
+			return
+		}
+		general.Handler(mux).ServeHTTP(w, r.WithContext(middleware.WithIP(r.Context(), middleware.ClientIP(r))))
+	})
+	return middleware.SecurityHeaders(withIP)
 }
 
 func (a *App) Server() *http.Server {
@@ -266,7 +303,7 @@ func (a *App) SeedDemo(ctx context.Context) error {
 		if err := a.repo.CreateFunding(ctx, banco); err != nil {
 			return err
 		}
-		caja := &rec.FundingSource{ID: security.NewID(), TenantID: t.ID, Name: "Caja chica oficina", Type: "caja_chica", Currency: "MXN", OpeningBalanceCents: 500000, Active: true}
+		caja := &rec.FundingSource{ID: security.NewID(), TenantID: t.ID, Name: "Caja chica oficina", Type: "caja_chica", Currency: "MXN", OpeningBalanceCents: 500000, FixedFundCents: 500000, Active: true}
 		if err := a.repo.CreateFunding(ctx, caja); err != nil {
 			return err
 		}
@@ -289,6 +326,7 @@ func (a *App) SeedDemo(ctx context.Context) error {
 		ReceiverRFC: t.RFC, Folio: "A123", UUID: "12345678-1234-1234-1234-1234567890AB",
 		IssuedAt: &d1Date, SubtotalCents: 100000, TaxCents: 16000, TotalCents: 116000,
 		Currency: "MXN", Category: "Servicios", Description: "Servicio de consultoría",
+		PaymentForm: "03", PaymentMethod: "PUE", CFDIUse: "G03", AccountingAccount: "601-01", CostCenter: "Administración", ResponsibleName: "Admin Demo",
 	})
 	if err != nil {
 		return err
@@ -298,6 +336,7 @@ func (a *App) SeedDemo(ctx context.Context) error {
 		ReceiverRFC: t.RFC, Folio: "F-88", IssuedAt: &d2Date,
 		SubtotalCents: 50000, TaxCents: 8000, TotalCents: 58000,
 		Currency: "MXN", Category: "Oficina", Description: "Material de oficina",
+		AccountingAccount: "602-01", CostCenter: "Administración", ResponsibleName: "Operador Demo",
 	})
 	if err != nil {
 		return err

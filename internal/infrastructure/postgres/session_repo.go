@@ -70,3 +70,8 @@ func (r SessionRepo) ListSessions(ctx context.Context, tenantID, userID string) 
 	}
 	return out, rows.Err()
 }
+
+func (r SessionRepo) TouchSession(ctx context.Context, id string) error {
+	_, err := r.Pool.Exec(ctx, `UPDATE sessions SET last_used_at=now() WHERE id=$1 AND revoked_at IS NULL`, id)
+	return err
+}

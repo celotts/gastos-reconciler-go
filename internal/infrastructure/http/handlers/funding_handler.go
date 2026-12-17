@@ -42,7 +42,7 @@ func fundingFrom(req dto.FundingRequest, tenantID, id string) (*rec.FundingSourc
 	return &rec.FundingSource{
 		ID: id, TenantID: tenantID, Name: strings.TrimSpace(req.Name), Type: req.Type,
 		Bank: req.Bank, Last4: req.Last4, Currency: cur,
-		OpeningBalanceCents: req.OpeningBalanceCents, Active: active,
+		OpeningBalanceCents: req.OpeningBalanceCents, FixedFundCents: req.FixedFundCents, Active: active,
 	}, nil
 }
 

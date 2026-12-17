@@ -9,5 +9,7 @@ type Log struct {
 	ActorName string    `json:"actor_name"`
 	Action    string    `json:"action"`
 	Summary   string    `json:"summary"`
+	IPAddress string    `json:"ip_address,omitempty"`
+	EntryHash string    `json:"entry_hash,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }

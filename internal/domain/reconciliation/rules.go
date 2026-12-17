@@ -105,3 +105,35 @@ func CloseBlockers(b Batch, pendingDocs, pendingTxns, reviewDocs int) []string {
 	}
 	return out
 }
+
+// ArithmeticGateWithRetentions: subtotal + impuestos - descuento
+// - retenciones ISR/IVA = total (CFDI con retenciones).
+func ArithmeticGateWithRetentions(subtotal, tax, discount, retISR, retIVA, total int64) string {
+	if subtotal == 0 && tax == 0 && discount == 0 && retISR == 0 && retIVA == 0 {
+		return ""
+	}
+	diff := (subtotal + tax - discount - retISR - retIVA) - total
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff <= 1 {
+		return ""
+	}
+	return fmt.Sprintf("La aritmética no cuadra: subtotal %s + impuestos %s - descuento %s - retenciones %s no es igual al total %s (diferencia de %s). Revisa la captura.",
+		shared.Cents(subtotal), shared.Cents(tax), shared.Cents(discount), shared.Cents(retISR+retIVA), shared.Cents(total), shared.Cents(diff))
+}
+
+// RequiresApprovalByPolicy: limit 0 means every expense needs approval.
+func RequiresApprovalByPolicy(totalCents, limitCents int64) bool {
+	if limitCents <= 0 {
+		return totalCents > 0
+	}
+	return totalCents > limitCents
+}
+
+func ValidCFDIStatus(s string) bool {
+	return s == "vigente" || s == "cancelado" || s == "desconocido" || s == "no_aplica" || s == ""
+}
+func ValidApprovalStatus(s string) bool {
+	return s == "pendiente" || s == "aprobado" || s == "rechazado" || s == ""
+}

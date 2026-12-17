@@ -26,7 +26,7 @@ func (h BatchHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if !Decode(w, r, &req) {
 		return
 	}
-	b, err := h.Service.Create(r.Context(), middleware.ActorFrom(r.Context()), req.FundingSourceID, req.PeriodYear, req.PeriodMonth, req.ExpectedTotalCents, nil, false)
+	b, err := h.Service.CreateWithBalances(r.Context(), middleware.ActorFrom(r.Context()), req.FundingSourceID, req.PeriodYear, req.PeriodMonth, req.ExpectedTotalCents, nil, false, req.OpeningBalanceCents, req.StatementBalanceCents)
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -76,4 +76,13 @@ func (h BatchHandler) Complementary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusCreated, b)
+}
+
+func (h BatchHandler) BankReconciliation(w http.ResponseWriter, r *http.Request) {
+	br, err := h.Service.BankReconciliation(r.Context(), middleware.ActorFrom(r.Context()), r.PathValue("id"))
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, br)
 }
